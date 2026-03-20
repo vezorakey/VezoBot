@@ -1,0 +1,200 @@
+const { Client, GatewayIntentBits, ActivityType } = require("discord.js");
+const {
+  joinVoiceChannel,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  NoSubscriberBehavior
+} = require("@discordjs/voice");
+
+const OpenAI = require("openai");
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildVoiceStates
+  ]
+});
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+});
+
+// 🔑 CONFIG
+const TOKEN = process.env.TOKEN;
+const PREFIX = "!";
+const OWNER_ID = "861598489992888370"; // 👈 GANTI INI
+
+// ================= VOICE =================
+let connection;
+let player;
+
+function joinVC(channel) {
+  connection = joinVoiceChannel({
+    channelId: channel.id,
+    guildId: channel.guild.id,
+    adapterCreator: channel.guild.voiceAdapterCreator,
+    selfDeaf: false
+  });
+
+  player = createAudioPlayer({
+    behaviors: { noSubscriber: NoSubscriberBehavior.Play }
+  });
+
+  const resource = createAudioResource("https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3");
+
+  player.play(resource);
+  connection.subscribe(player);
+
+  player.on(AudioPlayerStatus.Idle, () => {
+    player.play(resource);
+  });
+}
+
+// ================= STATUS =================
+client.once("ready", () => {
+  console.log(`Login sebagai ${client.user.tag}`);
+
+  const statuses = [
+    { name: "Roblox Scripts 🔥", type: ActivityType.Playing },
+    { name: "AI Aktif 🤖", type: ActivityType.Watching },
+    { name: "24/7 Voice 🎧", type: ActivityType.Listening },
+    { name: "Protecting Boss 😎", type: ActivityType.Competing }
+  ];
+
+  let i = 0;
+  setInterval(() => {
+    client.user.setActivity(statuses[i].name, { type: statuses[i].type });
+    i = (i + 1) % statuses.length;
+  }, 5000);
+});
+
+// ================= DATA =================
+const memory = new Map();
+const cooldown = new Map();
+const warnings = new Map();
+
+// 🚫 KATA KASAR
+const toxicWords = [
+  "anjing","anjg","anj","bangsat","kontol","memek","asu","babi",
+  "goblok","tolol","idiot","bodoh","kampret","brengsek",
+  "tai","ngentot","jancok","cuk","cok","bego","monyet","bacot"
+];
+
+// 🤖 RESPON TOXIC
+const toxicReplies = [
+  "Santai bro 😅",
+  "Jaga kata-kata ya 🙏",
+  "Chill dulu 😭",
+  "Ga usah toxic 😎"
+];
+
+// 👑 RESPON OWNER TAG
+const ownerReplies = [
+  "kenapa tag bos gw?",
+  "apaan si tag bos ku sok kenal 😏",
+  "hati-hati tag boss 😎",
+  "lu kenal bos gw? 🤨",
+  "jangan sembarang tag boss 😤"
+];
+
+// ================= MESSAGE =================
+client.on("messageCreate", async (message) => {
+  if (message.author.bot) return;
+
+  const userId = message.author.id;
+  const msg = message.content.toLowerCase();
+
+  // 👑 DETEKSI TAG OWNER
+  if (message.mentions.users.has(OWNER_ID)) {
+    const reply = ownerReplies[Math.floor(Math.random() * ownerReplies.length)];
+    return message.reply(reply);
+  }
+
+  // 🚫 TOXIC FILTER
+  if (toxicWords.some(word => msg.includes(word))) {
+    let warn = warnings.get(userId) || 0;
+    warn++;
+    warnings.set(userId, warn);
+
+    if (warn === 1) return message.reply(toxicReplies[Math.floor(Math.random() * toxicReplies.length)]);
+    if (warn === 2) return message.reply("⚠️ Warning ke-2!");
+    if (warn >= 3) return message.reply("🚫 Stop toxic atau kena mute!");
+
+    return;
+  }
+
+  // ================= PREFIX =================
+  if (msg.startsWith(PREFIX)) {
+    const args = msg.slice(PREFIX.length).trim().split(/ +/);
+    const command = args.shift().toLowerCase();
+
+    if (command === "ping") return message.reply("🏓 Pong!");
+
+    if (command === "say") {
+      return message.channel.send(args.join(" ") || "Ketik sesuatu 😅");
+    }
+
+    if (command === "join") {
+      if (!message.member.voice.channel) {
+        return message.reply("Masuk voice dulu!");
+      }
+
+      joinVC(message.member.voice.channel);
+      return message.reply("🎧 Masuk voice!");
+    }
+
+    if (command === "leave") {
+      if (connection) {
+        connection.destroy();
+        return message.reply("👋 Keluar voice!");
+      }
+    }
+
+    if (command === "reset") {
+      memory.delete(userId);
+      return message.reply("🧠 Memory direset!");
+    }
+  }
+
+  // ⏱️ COOLDOWN
+  if (cooldown.has(userId)) {
+    if (Date.now() < cooldown.get(userId)) return;
+  }
+
+  // 🧠 MEMORY
+  if (!memory.has(userId)) memory.set(userId, []);
+  const userMemory = memory.get(userId);
+
+  userMemory.push({ role: "user", content: message.content });
+  if (userMemory.length > 5) userMemory.shift();
+
+  try {
+    await message.channel.sendTyping();
+
+    const response = await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [
+        { role: "system", content: "Bot Discord santai, gaul, dan pintar." },
+        ...userMemory
+      ],
+      max_tokens: 150
+    });
+
+    const reply = response.choices[0].message.content;
+
+    userMemory.push({ role: "assistant", content: reply });
+
+    cooldown.set(userId, Date.now() + 3000);
+
+    message.reply(reply);
+
+  } catch (err) {
+    console.log(err);
+    message.reply("AI error 😅");
+  }
+});
+
+client.login(TOKEN);
